@@ -176,6 +176,16 @@ FREE_LICENCE = ('SIL Open Font License', 'Apache License', 'OFL')
 def licence_file(font):
     """The licence text that came with a pool face (OFL.txt, LICENSE*, <Family>.LICENSE.txt), if any."""
     p = Path(getattr(font, 'licence_from', None) or font.path)
+    if str(p).startswith('/usr/share/fonts/'):
+        # a Debian font package keeps its licence in /usr/share/doc/<package>/copyright
+        import subprocess
+        try:
+            pkg = subprocess.run(['dpkg', '-S', str(p)], capture_output=True, text=True, timeout=20).stdout.split(':')[0]
+        except Exception:
+            pkg = ''
+        c = Path('/usr/share/doc') / pkg / 'copyright'
+        if pkg and c.exists():
+            return c
     stem = p.stem.split('_')[0].split('-')[0].lower()
     for c in sorted(p.parent.iterdir()):
         n = c.name.lower()
@@ -199,11 +209,15 @@ def ship_fonts(postscripts, fonts, out_dir):
             continue
         lic = licence_file(f) if f else None
         text = lic.read_text(errors='ignore') if lic else ''
-        if f and any(k in text for k in FREE_LICENCE):
+        own = f.tt['name'].getDebugName(6) if f else None
+        if f and own == ps and any(k in text for k in FREE_LICENCE):
             dest.mkdir(parents=True, exist_ok=True)
             shutil.copy2(f.path, dest / Path(f.path).name)
-            shutil.copy2(lic, dest / lic.name)
-            report['shipped'].append({'postscript': ps, 'file': Path(f.path).name, 'licence': lic.name})
+            lic_name = lic.name if lic.name != 'copyright' else '%s.LICENSE.txt' % ps.split('-')[0]
+            shutil.copy2(lic, dest / lic_name)
+            report['shipped'].append({'postscript': ps, 'file': Path(f.path).name, 'licence': lic_name})
+        elif f and own != ps:
+            report['not_shipped'].append({'postscript': ps, 'reason': 'laid out with %s under this name; the font itself is not shipped' % own})
         else:
             report['not_shipped'].append({'postscript': ps, 'reason': 'no free licence found with the font file'})
     if report['shipped'] or report['not_shipped'] or report.get('adobe_fonts'):

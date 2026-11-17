@@ -11,7 +11,8 @@ def unwrap(src, cx, cy, r_in, r_out, side, width=1200):
     """side 'top': angles 180..360 (left -> over the top -> right), outer radius at the top row.
     side 'bottom': angles 180..0 (left -> under -> right), outer radius at the bottom row."""
     rows = max(8, int(r_out - r_in))
-    angles = np.linspace(180, 360, width) if side == 'top' else np.linspace(180, 0, width)
+    # the top arc reaches a little below the horizontal: lettering such as a school name often runs past it
+    angles = np.linspace(172, 368, width) if side == 'top' else np.linspace(180, 0, width)
     radii = np.linspace(r_out, r_in, rows) if side == 'top' else np.linspace(r_in, r_out, rows)
     A, R = np.meshgrid(np.radians(angles), radii)
     mx = (cx + R * np.cos(A)).astype(np.float32)

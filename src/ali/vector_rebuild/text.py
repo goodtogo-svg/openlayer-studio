@@ -382,8 +382,9 @@ def _entry(name, text, best, fill, runs, ocr):
 SMALL_CJK_MIN_SCORE = 0.15
 
 
-def analyse_text(src, records, fonts, locale='zh-TW', min_score=0.45, skews=None, trackings=None, debug_dir=None):
-    """Returns (specs, glyph_mask_union, report). Coordinates are source pixels."""
+def analyse_text(src, records, fonts, locale='zh-TW', min_score=0.45, skews=None, trackings=None, debug_dir=None, masks=None):
+    """Returns (specs, glyph_mask_union, report). Coordinates are source pixels.
+    masks: optional dict, filled with each live spec's glyph mask by name."""
     H, W = src.shape[:2]
     # Negative tracking makes glyphs overlap, and Illustrator then breaks the line into fragments on PDF import;
     # tight setting is matched by the horizontal scale instead.
@@ -438,6 +439,25 @@ def analyse_text(src, records, fonts, locale='zh-TW', min_score=0.45, skews=None
         if best is None:
             report.append({'text': text, 'decision': 'no_font_covers_text'})
             continue
+        if best['iou'] < 0.33 and line['conf'] >= 0.85:
+            # Outlined lettering: the colour farthest from the background is often the outline, not the glyph.
+            # Try each other strong colour in the box as a single ink and keep the best fit.
+            x0, y0, x1, y1 = [int(v) for v in line['box']]
+            px = img[y0:y1, x0:x1][region[y0:y1, x0:x1] > 0].astype(np.float32)
+            if len(px) > 100:
+                _, lab, cen = cv2.kmeans(px, 5, None, (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 20, 1), 3,
+                                         cv2.KMEANS_PP_CENTERS)
+                share = np.bincount(lab.ravel(), minlength=5) / len(lab)
+                for c, sh in sorted(zip(cen, share), key=lambda t: -t[1]):
+                    if sh < 0.08 or np.linalg.norm(c - bg) < 60 or any(np.linalg.norm(c - k) < 60 for k in inks):
+                        continue
+                    alt = _glyph_mask(img, region, [c], line_h)
+                    if alt.sum() < 50:
+                        continue
+                    ab, ag = _fit(text, alt, fonts, line_h, skews, trackings, occ)
+                    if ab is not None and ab['iou'] > best['iou'] + 0.1:
+                        best, g, glyph = ab, ag, alt
+                        colours = [c for _ in colours]
         runs = _runs(text, colours)
         candidates = [[(text, best, g, colours[0], runs)]]
         # A designer often sets colour runs as separate frames with their own spacing: try that too.
@@ -510,6 +530,8 @@ def analyse_text(src, records, fonts, locale='zh-TW', min_score=0.45, skews=None
             specs.append(entry)
             report.append(dict(entry, decision='live_text'))
             union |= pglyph
+            if masks is not None:
+                masks[name] = pglyph
     # A weak fit picks its face almost at random; body lines of one block share a face, so a weak line takes the
     # face and slant of the best-fitting line of similar height and is refitted with that face only.
     for si, ri, part, pglyph, occ, line_h, pbest, fill, pruns, ocr_text, lbox in weak:
@@ -535,6 +557,8 @@ def analyse_text(src, records, fonts, locale='zh-TW', min_score=0.45, skews=None
         specs[si] = entry
         report[ri] = dict(entry, decision='live_text')
         union |= ng
+        if masks is not None:
+            masks[entry['name']] = masks.get(entry['name'], ng) | ng
     return specs, union, report
 
 

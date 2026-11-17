@@ -127,7 +127,8 @@ def rebuild(src, ocr_records, label, font_config, out_dir, pt_per_px=None, local
     report = {'size_px': [W, H]}
 
     # 1. text
-    specs, glyph_union, text_report = analyse_text(src, ocr_records, fonts, locale)
+    glyph_masks = {}
+    specs, glyph_union, text_report = analyse_text(src, ocr_records, fonts, locale, masks=glyph_masks)
     report['text'] = text_report
     log('text: %d live of %d lines' % (len(specs), len(text_report)))
     # 1b. lettering on circles (badges): unwrap and OCR the ring
@@ -150,6 +151,29 @@ def rebuild(src, ocr_records, label, font_config, out_dir, pt_per_px=None, local
         glyph_union = glyph_union | lettering
         log('badges: %d, arc characters: %d' % (len(circles), len(arc_frames)))
         report['arc_text'] = sorted({f['arc'] for f in arc_frames})
+        # a straight frame the line OCR made from lettering that runs round a badge duplicates the arc frames
+        arc_chars = ''.join(f['text'] for f in arc_frames).replace(' ', '').upper()
+        def on_badge(sp):
+            cx, cy = sp['x'] + sp['w'] / 2, sp['y'] + sp['h'] / 2
+            return any(math.hypot(cx - x, cy - y) < r for x, y, r in circles)
+        def repeats(t):
+            import difflib
+            t = t.replace(' ', '').upper()
+            m = difflib.SequenceMatcher(None, t, arc_chars).find_longest_match(0, len(t), 0, len(arc_chars))
+            return len(t) >= 2 and m.size >= 0.7 * len(t)
+        dup = [sp for sp in specs if on_badge(sp) and repeats(sp['text'])]
+        for sp in dup:
+            specs.remove(sp)
+            for t in report['text']:
+                if t.get('name') == sp['name']:
+                    t['decision'] = 'replaced_by_arc_text'
+        if dup:
+            # their glyph pixels go back to the artwork (emblems inside the badge), the arc lettering stays removed
+            glyph_union = lettering.copy()
+            for sp in specs:
+                if sp['name'] in glyph_masks:
+                    glyph_union |= glyph_masks[sp['name']]
+            log('badges: dropped %d straight frames that repeat arc lettering' % len(dup))
     tmask = cv2.dilate(glyph_union.astype(np.uint8), np.ones((9, 9), np.uint8))
     # Drop shadows and soft edges in the glyph colour sit just outside the glyph mask; remove them too.
     for s in specs:
@@ -325,7 +349,7 @@ def rebuild(src, ocr_records, label, font_config, out_dir, pt_per_px=None, local
         # small body text: any source glyph pixel the live text misses would come back as a speck, so keep off
         # the whole line box there
         for f in frames:
-            if 'frame' in f or f['h'] > 40:
+            if 'frame' in f or 'h' not in f or f['h'] > 40:
                 continue
             p = f['h'] * 0.25
             keep_out[max(0, int(f['y'] - p)):int(f['y'] + f['h'] + p), max(0, int(f['x'] - p)):int(f['x'] + f['w'] + p)] = True
